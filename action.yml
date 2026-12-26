@@ -1,0 +1,110 @@
+name: Build rogsoft plugin package
+description: >-
+  Builds a rogsoft (KoolCenter software center) plugin source repository into a
+  .tar.gz package, reads the built plugin version, and checks whether a new
+  GitHub release should be published by comparing the package MD5 with the MD5
+  recorded in the existing release for the same version.
+
+author: worm-holes
+
+branding:
+  icon: package
+  color: blue
+
+inputs:
+  plugin_name:
+    description: >-
+      Plugin package name. The plugin sources are expected in ./<plugin_name>,
+      the build script must write <plugin_name>/version and produce
+      <plugin_name>.tar.gz.
+    required: true
+  gh_token:
+    description: >-
+      GitHub token used to authenticate the releases API query and passed to
+      the plugin build script as --gh-token.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  version:
+    description: Plugin version read from ./<plugin_name>/version.
+    value: ${{ steps.version.outputs.value }}
+  release_needed:
+    description: >-
+      'true' when the package for this version differs from the existing
+      release (or no release exists yet) and publishing should proceed,
+      'false' when the package MD5 is unchanged and publishing can be skipped.
+    value: ${{ steps.release_check.outputs.needed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Build plugin package
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.gh_token }}
+      run: |
+        set -euo pipefail
+        plugin="${{ inputs.plugin_name }}"
+        rm -f "${plugin}.tar.gz"
+        python ./build.py --gh-token "$GH_TOKEN"
+        test -f "${plugin}.tar.gz"
+
+    - name: Get plugin version
+      id: version
+      shell: bash
+      run: |
+        plugin="${{ inputs.plugin_name }}"
+        version_file="${plugin}/version"
+        if [ ! -f "$version_file" ]; then
+          echo "error: $version_file not found; the build script must write the plugin version there" >&2
+          exit 1
+        fi
+        version=$(tr -d '[:space:]' < "$version_file")
+        if [ -z "$version" ]; then
+          echo "error: $version_file is empty" >&2
+          exit 1
+        fi
+        echo "value=$version" >> "$GITHUB_OUTPUT"
+
+    - name: Check whether release is needed
+      id: release_check
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.gh_token }}
+        VERSION: ${{ steps.version.outputs.value }}
+      run: |
+        set -euo pipefail
+        plugin="${{ inputs.plugin_name }}"
+        current_md5=$(md5sum "${plugin}.tar.gz" | awk '{print $1}')
+        response_file=$(mktemp)
+        trap 'rm -f "$response_file"' EXIT
+        status=$(curl --silent --show-error \
+          --output "$response_file" \
+          --write-out '%{http_code}' \
+          --header "Authorization: Bearer $GH_TOKEN" \
+          --header "Accept: application/vnd.github+json" \
+          "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$VERSION")
+
+        case "$status" in
+          200)
+            previous_md5=$(jq -r '.body // ""' "$response_file" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+            if [ "$previous_md5" = "$current_md5" ]; then
+              needed=false
+              echo "Package MD5 is unchanged for $VERSION; skipping duplicate publishing."
+            else
+              needed=true
+              echo "Package MD5 changed for $VERSION; publishing an update."
+            fi
+            ;;
+          404)
+            needed=true
+            echo "No release exists for $VERSION; publishing."
+            ;;
+          *)
+            echo "Unexpected response while checking release $VERSION: HTTP $status" >&2
+            cat "$response_file" >&2
+            exit 1
+            ;;
+        esac
+        echo "needed=$needed" >> "$GITHUB_OUTPUT"
