@@ -40,10 +40,10 @@ jobs:
 
 ## 输入
 
-| 输入          | 必填 | 默认值                | 说明                                                                                                                                 |
-| ------------- | ---- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `plugin_name` | 是   | -                     | 插件包名。插件源码位于 `./<plugin_name>` 目录，构建脚本需生成 `<plugin_name>/version`（版本号）与 `<plugin_name>.tar.gz`（插件包）。 |
-| `gh_token`    | 否   | `${{ github.token }}` | 用于查询 releases API 的 GitHub token，同时以 `--gh-token` 参数传给插件自带的构建脚本。                                              |
+| 输入          | 必填 | 默认值                | 说明                                                                                                                                                            |
+| ------------- | ---- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plugin_name` | 是   | -                     | 插件包名。插件源码位于 `./<plugin_name>` 目录，构建脚本需生成 `<plugin_name>/version`（版本号）与 `<plugin_name>.tar.gz`（插件包）。                            |
+| `gh_token`    | 否   | `${{ github.token }}` | 用于查询 releases API 的 GitHub token。以 `GH_TOKEN` 环境变量提供，并经 `run_build.py` 注入为 build.py 的 `--gh-token` 参数（token 不出现在进程参数与日志中）。 |
 
 ## 输出
 
@@ -54,12 +54,14 @@ jobs:
 
 ## 工作原理
 
-1. 执行插件源码仓库自带的构建脚本 `python ./build.py --gh-token <token>`，产出 `<plugin_name>.tar.gz`，并在 `<plugin_name>/version` 中写入版本号（如 [rogsoft_cloudreve](https://github.com/Genius-Society/rogsoft_cloudreve) 的 `build.py`）。
+1. 通过 `run_build.py` 执行插件源码仓库自带的构建脚本 `build.py`：token 从 `GH_TOKEN` 环境变量读取后，在 Python 层注入为 build.py 的 `--gh-token` 参数（不经过 OS 命令行，进程参数与日志中均不会出现 token），`build.py` 的原有接口保持不变。构建脚本产出 `<plugin_name>.tar.gz`，并在 `<plugin_name>/version` 中写入版本号（如 [rogsoft_cloudreve](https://github.com/Genius-Society/rogsoft_cloudreve) 的 `build.py`）。
 2. 读取 `<plugin_name>/version`，作为 `version` 输出。
-3. 计算 `<plugin_name>.tar.gz` 的 MD5，通过 GitHub API 查询同版本号的 Release：
+3. 计算 `<plugin_name>.tar.gz` 的 MD5，通过 GitHub API 查询同版本号的 Release（`Authorization` 头从临时文件中读取，token 不进入进程参数）：
    - 不存在（HTTP 404）→ `release_needed=true`；
    - 存在且 body 中记录的 MD5 相同 → `release_needed=false`；
    - 存在但 MD5 不同 → `release_needed=true`。
+
+> 兼容性说明：`build.py` 的 `--gh-token` 入参契约保持不变，调用方仓库无需任何改动。旧版以 `--gh-token <token>` 直接出现在 shell 命令中的做法会使 token 暴露在进程参数列表，现已由 `run_build.py` 从环境变量注入，规避该风险。
 
 ## 前提条件
 

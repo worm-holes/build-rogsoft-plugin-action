@@ -17,11 +17,16 @@ inputs:
       Plugin package name. The plugin sources are expected in ./<plugin_name>,
       the build script must write <plugin_name>/version and produce
       <plugin_name>.tar.gz.
+
     required: true
+
   gh_token:
     description: >-
-      GitHub token used to authenticate the releases API query and passed to
-      the plugin build script as --gh-token.
+      GitHub token used to authenticate the releases API query and provided to
+      the plugin build script via the GH_TOKEN environment variable. The build
+      script receives it as its usual --gh-token argument, injected without the
+      token ever appearing on the command line.
+
     required: false
     default: ${{ github.token }}
 
@@ -34,6 +39,7 @@ outputs:
       'true' when the package for this version differs from the existing
       release (or no release exists yet) and publishing should proceed,
       'false' when the package MD5 is unchanged and publishing can be skipped.
+
     value: ${{ steps.release_check.outputs.needed }}
 
 runs:
@@ -47,7 +53,7 @@ runs:
         set -euo pipefail
         plugin="${{ inputs.plugin_name }}"
         rm -f "${plugin}.tar.gz"
-        python ./build.py --gh-token "$GH_TOKEN"
+        python "$GITHUB_ACTION_PATH/run_build.py" ./build.py
         test -f "${plugin}.tar.gz"
 
     - name: Get plugin version
@@ -78,11 +84,14 @@ runs:
         plugin="${{ inputs.plugin_name }}"
         current_md5=$(md5sum "${plugin}.tar.gz" | awk '{print $1}')
         response_file=$(mktemp)
-        trap 'rm -f "$response_file"' EXIT
+        header_file=$(mktemp)
+        trap 'rm -f "$response_file" "$header_file"' EXIT
+        printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$header_file"
+        chmod 600 "$header_file"
         status=$(curl --silent --show-error \
           --output "$response_file" \
           --write-out '%{http_code}' \
-          --header "Authorization: Bearer $GH_TOKEN" \
+          --header @"$header_file" \
           --header "Accept: application/vnd.github+json" \
           "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$VERSION")
 
